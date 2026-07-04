@@ -4,11 +4,12 @@ import threading
 import tkinter.messagebox as messagebox
 
 import customtkinter as ctk
-import ollama
+import requests
 
 
 APP_TITLE = "Персональный ИИ-Ассистент: Генератор сопроводительных писем"
-MODEL_NAME = "qwen3:14b"
+LMSTUDIO_BASE_URL = "http://localhost:1234/v1"
+MODEL_NAME = "google/gemma-3-12b"
 BASE_DIR = Path(__file__).resolve().parent
 RESUME_FILE = BASE_DIR / "resume.txt"
 INTERVIEW_FILE = BASE_DIR / "interview.txt"
@@ -300,14 +301,19 @@ class CoverLetterApp(ctk.CTk):
     def _check_match_thread(self, vacancy_text, resume_text, interview_text):
         try:
             prompt = self._build_match_prompt(vacancy_text, resume_text, interview_text)
-            response = ollama.chat(
-                model=MODEL_NAME,
-                messages=[
-                    {"role": "system", "content": MATCH_SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
+            response = requests.post(
+                f"{LMSTUDIO_BASE_URL}/chat/completions",
+                json={
+                    "model": MODEL_NAME,
+                    "messages": [
+                        {"role": "system", "content": MATCH_SYSTEM_PROMPT},
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+                timeout=120,
             )
-            content = response["message"]["content"].strip()
+            response.raise_for_status()
+            content = response.json()["choices"][0]["message"]["content"].strip()
             self.after(0, lambda: self._show_match_success(content))
         except Exception as error:
             err_msg = str(error)
@@ -366,8 +372,8 @@ INTERVIEW.TXT:
         )
         self.status_label.configure(
             text=(
-                "Не удалось получить ответ от Ollama. Проверьте, что Ollama запущена "
-                f"и модель {MODEL_NAME} установлена."
+                "Не удалось получить ответ от LM Studio. Проверьте, что LM Studio запущена, "
+                f"сервер включён (порт 1234) и модель {MODEL_NAME} загружена."
             ),
             text_color="#fca5a5",
         )
@@ -425,9 +431,11 @@ INTERVIEW.TXT:
     def _generate_letters_thread(self, vacancy_text, resume_text, interview_text):
         try:
             prompt = self._build_prompt(vacancy_text, resume_text, interview_text)
-            response = ollama.chat(
-                model=MODEL_NAME,
-                messages=[
+            response = requests.post(
+                f"{LMSTUDIO_BASE_URL}/chat/completions",
+                json={
+                    "model": MODEL_NAME,
+                    "messages": [
                     {
                         "role": "system",
                         "content": f"""
@@ -532,10 +540,12 @@ INTERVIEW.TXT:
 """,
                     },
                     {"role": "user", "content": prompt},
-                ],
+                    ],
+                },
+                timeout=120,
             )
-
-            content = response["message"]["content"].strip()
+            response.raise_for_status()
+            content = response.json()["choices"][0]["message"]["content"].strip()
             OUTPUT_FILE.write_text(content, encoding="utf-8")
             self.after(0, lambda: self._show_success(content))
         except Exception as error:
@@ -572,8 +582,8 @@ INTERVIEW.TXT:
     def _show_error(self, error):
         self.status_label.configure(
             text=(
-                "Не удалось получить ответ от Ollama. Проверьте, что Ollama запущена "
-                f"и модель {MODEL_NAME} установлена."
+                "Не удалось получить ответ от LM Studio. Проверьте, что LM Studio запущена, "
+                f"сервер включён (порт 1234) и модель {MODEL_NAME} загружена."
             ),
             text_color="#fca5a5",
         )
