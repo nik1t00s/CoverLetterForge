@@ -314,7 +314,7 @@ class CoverLetterApp(ctk.CTk):
                         {"role": "user", "content": prompt},
                     ],
                 },
-                timeout=300,
+                timeout=None,
             )
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"].strip()
@@ -550,7 +550,7 @@ INTERVIEW.TXT:
                     {"role": "user", "content": prompt},
                     ],
                 },
-                timeout=300,
+                timeout=None,
             )
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"].strip()
