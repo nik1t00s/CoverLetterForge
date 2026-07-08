@@ -20,6 +20,19 @@ INTERVIEW_FILE = BASE_DIR / "interview.txt"
 OUTPUT_FILE = BASE_DIR / "cover_letters.txt"
 
 
+def _throttled_reporter(callback, step_chars=200):
+    if callback is None:
+        return None
+    last = [0]
+
+    def on_chunk(total_chars):
+        if total_chars - last[0] >= step_chars:
+            last[0] = total_chars
+            callback(total_chars)
+
+    return on_chunk
+
+
 def lmstudio_chat(messages, on_chunk=None):
     response = requests.post(
         f"{LMSTUDIO_BASE_URL}/chat/completions",
@@ -30,8 +43,15 @@ def lmstudio_chat(messages, on_chunk=None):
     with response:
         response.raise_for_status()
         pieces = []
-        for line in response.iter_lines(decode_unicode=True):
-            if not line or not line.startswith("data: "):
+        # Важно: НЕ decode_unicode=True — requests декодирует каждый чанк
+        # независимо, а граница HTTP-чанка может прийтись на середину
+        # многобайтового UTF-8 символа (кириллица), что ломает JSON.
+        # Поэтому читаем сырые байты и декодируем только целые строки.
+        for raw_line in response.iter_lines(decode_unicode=False):
+            if not raw_line:
+                continue
+            line = raw_line.decode("utf-8")
+            if not line.startswith("data: "):
                 continue
             data = line[len("data: "):]
             if data.strip() == "[DONE]":
@@ -577,12 +597,14 @@ INTERVIEW.TXT:
                     },
                     {"role": "user", "content": prompt},
                 ],
-                on_chunk=lambda total: self.after(
-                    0,
-                    lambda: self.status_label.configure(
-                        text=f"Модель {MODEL_NAME} пишет письмо... получено {total} симв.",
-                        text_color="#7dd3fc",
-                    ),
+                on_chunk=_throttled_reporter(
+                    lambda total: self.after(
+                        0,
+                        lambda: self.status_label.configure(
+                            text=f"Модель {MODEL_NAME} пишет письмо... получено {total} симв.",
+                            text_color="#7dd3fc",
+                        ),
+                    )
                 ),
             )
             OUTPUT_FILE.write_text(content, encoding="utf-8")
