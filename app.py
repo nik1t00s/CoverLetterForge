@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import re
 import threading
 import tkinter.messagebox as messagebox
@@ -9,11 +10,40 @@ import requests
 
 APP_TITLE = "Персональный ИИ-Ассистент: Генератор сопроводительных писем"
 LMSTUDIO_BASE_URL = "http://localhost:1234/v1"
-MODEL_NAME = "google/gemma-3-12b"
+MODEL_NAME = "qwen/qwen3-14b"
+# Таймаут ПАУЗЫ между токенами в стриме (сек), а не общей длительности ответа:
+# пока модель генерирует хоть что-то, соединение живо сколько угодно долго.
+LMSTUDIO_STREAM_TIMEOUT = 120
 BASE_DIR = Path(__file__).resolve().parent
 RESUME_FILE = BASE_DIR / "resume.txt"
 INTERVIEW_FILE = BASE_DIR / "interview.txt"
 OUTPUT_FILE = BASE_DIR / "cover_letters.txt"
+
+
+def lmstudio_chat(messages, on_chunk=None):
+    response = requests.post(
+        f"{LMSTUDIO_BASE_URL}/chat/completions",
+        json={"model": MODEL_NAME, "messages": messages, "stream": True},
+        timeout=LMSTUDIO_STREAM_TIMEOUT,
+        stream=True,
+    )
+    with response:
+        response.raise_for_status()
+        pieces = []
+        for line in response.iter_lines(decode_unicode=True):
+            if not line or not line.startswith("data: "):
+                continue
+            data = line[len("data: "):]
+            if data.strip() == "[DONE]":
+                break
+            delta = json.loads(data)["choices"][0].get("delta", {})
+            content = delta.get("content")
+            if content:
+                pieces.append(content)
+                if on_chunk:
+                    on_chunk(sum(len(p) for p in pieces))
+
+    return "".join(pieces).strip()
 
 CANDIDATE_CONTEXT_PROMPT = """
 Никита Чайка заканчивает обучение в РТУ МИРЭА по направлению «Прикладная информатика» в Институте информационных технологий. Его профиль связан с IT, информационными системами, данными, цифровыми продуктами и автоматизацией процессов.
@@ -305,19 +335,12 @@ class CoverLetterApp(ctk.CTk):
     def _check_match_thread(self, vacancy_text, resume_text, interview_text):
         try:
             prompt = self._build_match_prompt(vacancy_text, resume_text, interview_text)
-            response = requests.post(
-                f"{LMSTUDIO_BASE_URL}/chat/completions",
-                json={
-                    "model": MODEL_NAME,
-                    "messages": [
-                        {"role": "system", "content": MATCH_SYSTEM_PROMPT},
-                        {"role": "user", "content": prompt},
-                    ],
-                },
-                timeout=None,
+            content = lmstudio_chat(
+                [
+                    {"role": "system", "content": MATCH_SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ]
             )
-            response.raise_for_status()
-            content = response.json()["choices"][0]["message"]["content"].strip()
             self.after(0, lambda: self._show_match_success(content))
         except Exception as error:
             err_msg = str(error)
@@ -435,17 +458,16 @@ INTERVIEW.TXT:
     def _generate_letters_thread(self, vacancy_text, resume_text, interview_text):
         try:
             prompt = self._build_prompt(vacancy_text, resume_text, interview_text)
-            response = requests.post(
-                f"{LMSTUDIO_BASE_URL}/chat/completions",
-                json={
-                    "model": MODEL_NAME,
-                    "messages": [
+            content = lmstudio_chat(
+                [
                     {
                         "role": "system",
                         "content": f"""
 Ты — опытный карьерный консультант, Senior-рекрутер и сильный копирайтер. Твоя задача — написать ОДНО готовое к отправке сопроводительное письмо от лица кандидата Никиты Чайки на вакансию из блока [VACANCY].
 
 Используй данные из файлов resume.txt и interview.txt, если они доступны. Если какой-то информации нет в резюме, интервью или тексте вакансии — не выдумывай ее. Можно усиливать формулировки, но нельзя приписывать кандидату несуществующий опыт, должности, результаты, технологии или проекты.
+
+Название вакансии/позиции в письме бери только из текста [VACANCY] (дословно или близким пересказом смысла). Никогда не подменяй его на другую должность или профессию, которой нет в тексте вакансии, даже если она кажется похожей.
 
 КОНТЕКСТ КАНДИДАТА:
 
@@ -477,6 +499,12 @@ INTERVIEW.TXT:
 
 Если вакансия связана с IT/CRM/support/internal platforms:
 делай акцент на образовании в прикладной информатике, понимании IT-процессов, интересе к CRM/внутренним системам, документации, тестированию, требованиям, автоматизации и пользовательской поддержке без упора на «я разработчик».
+
+Если вакансия связана с business/system analyst intern (описание и анализ бизнес-процессов, BPMN, схемы процессов, GAP-анализ, сбор и документирование требований):
+делай акцент на структурировании информации, работе с документами и таблицами, внимательности к деталям, умении описывать процессы понятным языком, интересе к бизнес-анализу и IT-бэкграунде как базе для быстрого освоения нотаций (BPMN и т.п.). Не приписывай кандидату опыт построения диаграмм или анализа процессов, которого нет в резюме/интервью — говори про готовность быстро в этом разобраться.
+
+Если вакансия связана с product/operations:
+делай акцент на структурировании информации, работе с данными и таблицами, координации между командами, внимательности к деталям процессов и готовности разбираться в продуктовых/операционных метриках.
 
 Если вакансия связана с sales coordinator/assistant:
 делай акцент не на агрессивных продажах, а на координации, документах, коммерческих материалах, деловой коммуникации, внутреннем взаимодействии, встречах, фиксации договоренностей и аккуратном сопровождении процесса.
@@ -548,12 +576,15 @@ INTERVIEW.TXT:
 """,
                     },
                     {"role": "user", "content": prompt},
-                    ],
-                },
-                timeout=None,
+                ],
+                on_chunk=lambda total: self.after(
+                    0,
+                    lambda: self.status_label.configure(
+                        text=f"Модель {MODEL_NAME} пишет письмо... получено {total} симв.",
+                        text_color="#7dd3fc",
+                    ),
+                ),
             )
-            response.raise_for_status()
-            content = response.json()["choices"][0]["message"]["content"].strip()
             OUTPUT_FILE.write_text(content, encoding="utf-8")
             self.after(0, lambda: self._show_success(content))
         except Exception as error:

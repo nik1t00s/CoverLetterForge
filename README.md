@@ -10,7 +10,7 @@
 pip install customtkinter requests
 ```
 
-2. Установите [LM Studio](https://lmstudio.ai), загрузите модель (например, `google/gemma-3-12b-qat`) и запустите локальный сервер:
+2. Установите [LM Studio](https://lmstudio.ai), загрузите модель (например, `qwen/qwen3-14b`) и запустите локальный сервер:
    - Вкладка **Developer** → **Start Server** (порт 1234 по умолчанию).
 
 3. В папке приложения создайте файлы:
