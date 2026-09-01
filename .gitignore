@@ -17,6 +17,8 @@ id_rsa
 cover_letters.txt
 resume.txt
 interview.txt
+profile.txt
+queue_state.json
 
 .idea/
 .vscode/
