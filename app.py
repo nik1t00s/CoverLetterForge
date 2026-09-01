@@ -48,6 +48,7 @@ QUEUE_STATUS_COLORS = {
     "проверка": "#7dd3fc",
     "генерация": "#7dd3fc",
     "готово": "#86efac",
+    "низкое соответствие": "#f7c948",
     "ошибка": "#fca5a5",
 }
 
@@ -408,6 +409,19 @@ class CoverLetterApp(ctk.CTk):
         )
         self.require_match_checkbox.grid(row=1, column=0, columnspan=5, pady=(8, 0), sticky="w")
 
+        threshold_row = ctk.CTkFrame(models_frame, fg_color="transparent")
+        threshold_row.grid(row=2, column=0, columnspan=5, pady=(6, 0), sticky="w")
+
+        ctk.CTkLabel(
+            threshold_row,
+            text="Мин. % соответствия для генерации письма (при включённой галочке выше):",
+            font=ctk.CTkFont(size=13),
+        ).grid(row=0, column=0, padx=(0, 8))
+
+        self.min_match_percent_var = ctk.StringVar(value="40")
+        self.min_match_percent_entry = ctk.CTkEntry(threshold_row, textvariable=self.min_match_percent_var, width=50)
+        self.min_match_percent_entry.grid(row=0, column=1)
+
         self.status_label = ctk.CTkLabel(
             self,
             text="",
@@ -634,6 +648,19 @@ class CoverLetterApp(ctk.CTk):
         else:
             self.generate_button.configure(text="Сгенерировать письмо", state="normal")
 
+    def _get_min_match_percent(self):
+        try:
+            return max(0, min(100, int(self.min_match_percent_var.get())))
+        except (ValueError, AttributeError):
+            return 0
+
+    @staticmethod
+    def _extract_match_percent(match_text):
+        if not match_text:
+            return None
+        match = re.search(r"(\d{1,3})\s*%", match_text)
+        return max(0, min(100, int(match.group(1)))) if match else None
+
     def start_match_check(self):
         if self.is_generating or self.is_checking:
             return False
@@ -709,9 +736,8 @@ INTERVIEW.TXT:
     def _show_match_success(self, content):
         self._set_match_text(content)
 
-        match = re.search(r"(\d{1,3})\s*%", content)
-        if match:
-            percent = max(0, min(100, int(match.group(1))))
+        percent = self._extract_match_percent(content)
+        if percent is not None:
             if percent >= 70:
                 color = "#86efac"
             elif percent >= 40:
@@ -724,10 +750,6 @@ INTERVIEW.TXT:
             title = "Анализ психотип-фита готов (см. текст ниже)."
 
         self.match_title_label.configure(text=title, text_color=color)
-        self.status_label.configure(
-            text="Проверка завершена. Решите, откликаться ли, и при желании сгенерируйте письмо.",
-            text_color="#86efac",
-        )
 
         self.match_checked = True
         self.is_checking = False
@@ -735,9 +757,26 @@ INTERVIEW.TXT:
         self._update_generate_button_state()
         self.reload_button.configure(state="normal")
 
-        if self._auto_generate_after_check:
-            self._auto_generate_after_check = False
-            self.start_generation()
+        auto_generate = self._auto_generate_after_check
+        self._auto_generate_after_check = False
+        min_percent = self._get_min_match_percent()
+        below_threshold = auto_generate and percent is not None and percent < min_percent
+
+        if below_threshold:
+            self.status_label.configure(
+                text=(
+                    f"Соответствие {percent}% ниже порога ({min_percent}%) — письмо не сгенерировано "
+                    "автоматически. Нажмите «Сгенерировать письмо», если всё равно хотите откликнуться."
+                ),
+                text_color="#f7c948",
+            )
+        else:
+            self.status_label.configure(
+                text="Проверка завершена. Решите, откликаться ли, и при желании сгенерируйте письмо.",
+                text_color="#86efac",
+            )
+            if auto_generate:
+                self.start_generation()
 
     def _show_match_error(self, error):
         self._auto_generate_after_check = False
@@ -979,6 +1018,11 @@ INTERVIEW.TXT:
             )
         if item["letter_text"] is not None:
             self._set_result_text(item["letter_text"])
+        elif item.get("status") == "низкое соответствие":
+            self._set_result_text(
+                "Письмо не сгенерировано - соответствие вакансии ниже установленного порога. "
+                "Можно нажать «Повторить», чтобы вернуть вакансию в очередь."
+            )
         if item.get("error"):
             messagebox.showinfo("Ошибка обработки вакансии", item["error"])
 
@@ -989,14 +1033,14 @@ INTERVIEW.TXT:
             status_label.configure(text=status, text_color=QUEUE_STATUS_COLORS.get(status, "#f7c948"))
         show_button = item.get("_show_button")
         if show_button is not None:
-            show_button.configure(state="normal" if status in ("готово", "ошибка") else "disabled")
+            show_button.configure(state="normal" if status in ("готово", "низкое соответствие", "ошибка") else "disabled")
         retry_button = item.get("_retry_button")
         if retry_button is not None:
-            retry_button.configure(state="normal" if status == "ошибка" else "disabled")
+            retry_button.configure(state="normal" if status in ("ошибка", "низкое соответствие") else "disabled")
         self._save_queue()
 
     def _retry_queue_item(self, item):
-        if item.get("status") != "ошибка":
+        if item.get("status") not in ("ошибка", "низкое соответствие"):
             return
         item["error"] = None
         self._set_queue_item_status(item, "ожидает")
@@ -1091,6 +1135,7 @@ INTERVIEW.TXT:
         generation_model = self.generation_model_var.get()
         match_model = self.match_model_var.get()
         require_check = self.require_match_check_var.get()
+        min_match_percent = self._get_min_match_percent()
 
         for item in list(self.queue_items):
             if self.queue_stop_requested:
@@ -1113,6 +1158,12 @@ INTERVIEW.TXT:
                     item["match_text"] = match_text
                     if item.get("_removed"):
                         continue
+
+                    percent = self._extract_match_percent(match_text)
+                    if percent is not None and percent < min_match_percent:
+                        self.after(0, lambda i=item: self._set_queue_item_status(i, "низкое соответствие"))
+                        continue
+
                     self.after(0, lambda i=item: self._set_queue_item_status(i, "генерация"))
 
                 letter_prompt = self._build_prompt(item["vacancy"], self.resume_text, self.interview_text)
@@ -1149,9 +1200,10 @@ INTERVIEW.TXT:
         self.reload_button.configure(state="normal")
         self._update_generate_button_state()
         done = sum(1 for item in self.queue_items if item["status"] == "готово")
+        skipped = sum(1 for item in self.queue_items if item["status"] == "низкое соответствие")
         failed = sum(1 for item in self.queue_items if item["status"] == "ошибка")
         self.status_label.configure(
-            text=f"Обработка очереди завершена. Готово: {done}, с ошибками: {failed}.",
+            text=f"Обработка очереди завершена. Готово: {done}, пропущено по низкому %: {skipped}, с ошибками: {failed}.",
             text_color="#86efac" if not failed else "#f7c948",
         )
 
