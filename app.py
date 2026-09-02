@@ -33,9 +33,9 @@ QUEUE_STATE_FILE = BASE_DIR / "queue_state.json"
 # показать внимательность". Qwen3-30B-A3B-2507/Qwen3-Coder-30B справлялись
 # чище всех, но при 8 ГБ VRAM физически не помещаются (18 ГБ веса) и уходят
 # в RAM - на практике непригодны. Из моделей, которые реально помещаются,
-# Qwen3.5-9B с отключённым thinking (см. lmstudio_chat) дала лучший баланс
-# скорости и точности по итогам A/B-теста; Qwen3-8B и gemma - запасные
-# варианты, если Qwen3.5-9B недоступна.
+# Qwen3.5-9B дала лучший баланс скорости и точности по итогам A/B-теста
+# (thinking-режим этой модели включается/выключается в самом LM Studio,
+# приложение это не трогает); Qwen3-8B и gemma - запасные варианты.
 GENERATION_MODEL_HINTS = ["qwen3.5-9b", "qwen3-8b", "gemma-4-12b-qat", "qwen3-30b-a3b-instruct-2507"]
 # Проверка вакансии на психотип/карьерный трек (см. MATCH_SYSTEM_PROMPT) - это
 # вдумчивое чтение между строк, а не простое сравнение списков навыков, поэтому
@@ -85,21 +85,10 @@ def _throttled_reporter(callback, step_chars=200):
     return on_chunk
 
 
-def lmstudio_chat(messages, model, on_chunk=None, no_thinking=False):
-    payload = {"model": model, "messages": messages, "stream": True}
-    if no_thinking:
-        # Отключает скрытый "thinking" у гибридных reasoning-моделей (например,
-        # Qwen3.5), которые иначе тратят минуты на невидимые рассуждения перед
-        # ответом без выигрыша в качестве (проверено A/B-тестом на генерации
-        # писем). Модели без такого режима просто игнорируют эти поля. Не
-        # используется для проверки психотип-фита - там вдумчивые рассуждения
-        # не тестировались и могут быть полезны.
-        payload["enable_thinking"] = False
-        payload["reasoning_effort"] = "none"
-
+def lmstudio_chat(messages, model, on_chunk=None):
     response = requests.post(
         f"{LMSTUDIO_BASE_URL}/chat/completions",
-        json=payload,
+        json={"model": model, "messages": messages, "stream": True},
         timeout=LMSTUDIO_STREAM_TIMEOUT,
         stream=True,
     )
@@ -876,7 +865,6 @@ INTERVIEW.TXT:
                         ),
                     )
                 ),
-                no_thinking=True,
             )
             OUTPUT_FILE.write_text(content, encoding="utf-8")
             self.after(0, lambda: self._show_success(content))
@@ -1190,7 +1178,6 @@ INTERVIEW.TXT:
                         {"role": "user", "content": letter_prompt},
                     ],
                     generation_model,
-                    no_thinking=True,
                 )
                 item["letter_text"] = letter_text
                 self._append_to_output_file(item["vacancy"], letter_text)
