@@ -30,11 +30,13 @@ QUEUE_STATE_FILE = BASE_DIR / "queue_state.json"
 # Генерация письма: нужно надёжно ловить скрытые инструкции в тексте вакансии
 # (например "начните письмо со слова X") и писать естественным языком без
 # саморазоблачающих пояснений вида "я специально упомянул кодовое слово, чтобы
-# показать внимательность". По итогам прямого теста на этом сценарии
-# Qwen3-30B-A3B-2507 и Qwen3-Coder-30B справились чище и быстрее остальных;
-# gemma - резервный вариант (качество на уровне, но иногда криво вплетает
-# такие вставки в текст).
-GENERATION_MODEL_HINTS = ["qwen3-30b-a3b-instruct-2507", "qwen3-coder-30b-a3b-instruct", "gemma-4-12b-qat"]
+# показать внимательность". Qwen3-30B-A3B-2507/Qwen3-Coder-30B справлялись
+# чище всех, но при 8 ГБ VRAM физически не помещаются (18 ГБ веса) и уходят
+# в RAM - на практике непригодны. Из моделей, которые реально помещаются,
+# Qwen3.5-9B с отключённым thinking (см. lmstudio_chat) дала лучший баланс
+# скорости и точности по итогам A/B-теста; Qwen3-8B и gemma - запасные
+# варианты, если Qwen3.5-9B недоступна.
+GENERATION_MODEL_HINTS = ["qwen3.5-9b", "qwen3-8b", "gemma-4-12b-qat", "qwen3-30b-a3b-instruct-2507"]
 # Проверка вакансии на психотип/карьерный трек (см. MATCH_SYSTEM_PROMPT) - это
 # вдумчивое чтение между строк, а не простое сравнение списков навыков, поэтому
 # нужна модель посильнее лёгких. Qwen3-30B-A3B-2507 лучше всех показала себя на
@@ -83,10 +85,21 @@ def _throttled_reporter(callback, step_chars=200):
     return on_chunk
 
 
-def lmstudio_chat(messages, model, on_chunk=None):
+def lmstudio_chat(messages, model, on_chunk=None, no_thinking=False):
+    payload = {"model": model, "messages": messages, "stream": True}
+    if no_thinking:
+        # Отключает скрытый "thinking" у гибридных reasoning-моделей (например,
+        # Qwen3.5), которые иначе тратят минуты на невидимые рассуждения перед
+        # ответом без выигрыша в качестве (проверено A/B-тестом на генерации
+        # писем). Модели без такого режима просто игнорируют эти поля. Не
+        # используется для проверки психотип-фита - там вдумчивые рассуждения
+        # не тестировались и могут быть полезны.
+        payload["enable_thinking"] = False
+        payload["reasoning_effort"] = "none"
+
     response = requests.post(
         f"{LMSTUDIO_BASE_URL}/chat/completions",
-        json={"model": model, "messages": messages, "stream": True},
+        json=payload,
         timeout=LMSTUDIO_STREAM_TIMEOUT,
         stream=True,
     )
@@ -107,7 +120,10 @@ def lmstudio_chat(messages, model, on_chunk=None):
             data = line[len("data: "):]
             if data.strip() == "[DONE]":
                 break
-            choice = json.loads(data)["choices"][0]
+            obj = json.loads(data)
+            if "error" in obj:
+                raise RuntimeError(obj["error"].get("message") or str(obj["error"]))
+            choice = obj["choices"][0]
             content = choice.get("delta", {}).get("content")
             if content:
                 pieces.append(content)
@@ -860,6 +876,7 @@ INTERVIEW.TXT:
                         ),
                     )
                 ),
+                no_thinking=True,
             )
             OUTPUT_FILE.write_text(content, encoding="utf-8")
             self.after(0, lambda: self._show_success(content))
@@ -1173,6 +1190,7 @@ INTERVIEW.TXT:
                         {"role": "user", "content": letter_prompt},
                     ],
                     generation_model,
+                    no_thinking=True,
                 )
                 item["letter_text"] = letter_text
                 self._append_to_output_file(item["vacancy"], letter_text)
