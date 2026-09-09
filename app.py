@@ -1,5 +1,6 @@
 from datetime import datetime
 from pathlib import Path
+import html
 import json
 import re
 import threading
@@ -62,6 +63,82 @@ def fetch_available_models():
         return [m["id"] for m in response.json().get("data", [])]
     except Exception:
         return []
+
+
+# hh.ru отдаёт полный текст вакансии по её ID через публичный API без
+# авторизации. Ссылка на страницу вакансии выглядит как hh.ru/vacancy/12345678
+# (в т.ч. на региональных поддоменах вроде spb.hh.ru) - извлекаем ID оттуда.
+HH_VACANCY_URL_RE = re.compile(r"hh\.\w+/vacancy/(\d+)")
+HH_API_URL = "https://api.hh.ru/vacancies"
+# hh.ru требует свой User-Agent для API-запросов - без него запросы могут
+# отклоняться. Без реальных персональных контактных данных, только для
+# идентификации инструмента.
+HH_USER_AGENT = "CoverLetterForge/1.0 (+https://github.com/nik1t00s/CoverLetterForge)"
+
+
+def _strip_html(text):
+    text = re.sub(r"<li[^>]*>", "- ", text)
+    text = re.sub(r"</(p|li|div|h[1-6])>", "\n", text)
+    text = re.sub(r"<br\s*/?>", "\n", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = html.unescape(text)
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def format_hh_vacancy(data):
+    lines = [data.get("name") or "Без названия"]
+
+    salary = data.get("salary")
+    if salary:
+        parts = []
+        if salary.get("from"):
+            parts.append(f"от {salary['from']}")
+        if salary.get("to"):
+            parts.append(f"до {salary['to']}")
+        currency = salary.get("currency") or ""
+        gross_note = "до вычета налога" if salary.get("gross") else "на руки"
+        lines.append(" ".join(parts + [currency, gross_note]).strip())
+    else:
+        lines.append("Зарплата не указана")
+
+    experience = (data.get("experience") or {}).get("name")
+    if experience:
+        lines.append(f"Опыт работы: {experience}")
+
+    employment = (data.get("employment") or {}).get("name")
+    schedule = (data.get("schedule") or {}).get("name")
+    if employment or schedule:
+        lines.append(", ".join(part for part in (employment, schedule) if part))
+
+    employer = (data.get("employer") or {}).get("name")
+    if employer:
+        lines.append(f"Компания: {employer}")
+
+    area = (data.get("area") or {}).get("name")
+    if area:
+        lines.append(f"Город: {area}")
+
+    lines.append("")
+    lines.append(_strip_html(data.get("description") or ""))
+
+    key_skills = [s["name"] for s in data.get("key_skills", []) if s.get("name")]
+    if key_skills:
+        lines.append("")
+        lines.append("Ключевые навыки: " + ", ".join(key_skills))
+
+    return "\n".join(lines).strip()
+
+
+def fetch_hh_vacancy_text(vacancy_id):
+    response = requests.get(
+        f"{HH_API_URL}/{vacancy_id}",
+        headers={"User-Agent": HH_USER_AGENT},
+        timeout=15,
+    )
+    response.raise_for_status()
+    return format_hh_vacancy(response.json())
 
 
 def pick_by_hints(models, hints):
@@ -459,7 +536,7 @@ class CoverLetterApp(ctk.CTk):
 
         input_label = ctk.CTkLabel(
             input_frame,
-            text="Вставьте текст вакансии сюда:",
+            text="Вставьте текст вакансии сюда (или несколько ссылок hh.ru — по одной на строку, кнопка «Добавить по ссылкам»):",
             font=ctk.CTkFont(size=16, weight="bold"),
             anchor="w",
         )
@@ -512,6 +589,17 @@ class CoverLetterApp(ctk.CTk):
         )
         self.add_to_queue_button.grid(row=0, column=2, padx=(12, 0), sticky="w")
 
+        self.add_links_button = ctk.CTkButton(
+            actions,
+            text="Добавить по ссылкам",
+            height=42,
+            fg_color="#0891b2",
+            hover_color="#0e7490",
+            font=ctk.CTkFont(size=15),
+            command=self.add_links_to_queue,
+        )
+        self.add_links_button.grid(row=0, column=3, padx=(12, 0), sticky="w")
+
         self.reload_button = ctk.CTkButton(
             actions,
             text="Обновить resume/interview",
@@ -521,7 +609,7 @@ class CoverLetterApp(ctk.CTk):
             font=ctk.CTkFont(size=15),
             command=lambda: self.load_context_files(show_popup=True),
         )
-        self.reload_button.grid(row=0, column=3, padx=(12, 0), sticky="w")
+        self.reload_button.grid(row=0, column=4, padx=(12, 0), sticky="w")
 
         queue_frame = ctk.CTkFrame(self, corner_radius=8)
         queue_frame.grid(row=5, column=0, padx=24, pady=(0, 16), sticky="nsew")
@@ -953,6 +1041,15 @@ INTERVIEW.TXT:
             )
             return
 
+        self._add_vacancy_text_to_queue(vacancy_text)
+        self.vacancy_box.delete("1.0", "end")
+        self._on_vacancy_changed()
+        self.status_label.configure(
+            text=f"Добавлено в очередь. Всего в очереди: {len(self.queue_items)}.",
+            text_color="#7dd3fc",
+        )
+
+    def _add_vacancy_text_to_queue(self, vacancy_text):
         item = {
             "vacancy": vacancy_text,
             "status": "ожидает",
@@ -964,12 +1061,71 @@ INTERVIEW.TXT:
         self._render_queue_item(item)
         self._save_queue()
 
+    def add_links_to_queue(self):
+        text = self.vacancy_box.get("1.0", "end").strip()
+        if not text:
+            messagebox.showwarning(
+                "Нет ссылок",
+                "Вставьте ссылки на вакансии hh.ru в поле выше (по одной на строку).",
+            )
+            return
+
+        ids = []
+        seen = set()
+        for match in HH_VACANCY_URL_RE.finditer(text):
+            vacancy_id = match.group(1)
+            if vacancy_id not in seen:
+                seen.add(vacancy_id)
+                ids.append(vacancy_id)
+
+        if not ids:
+            messagebox.showwarning(
+                "Ссылки не найдены",
+                "Не нашёл ни одной ссылки на вакансию hh.ru (вида hh.ru/vacancy/12345678) в этом тексте.",
+            )
+            return
+
         self.vacancy_box.delete("1.0", "end")
         self._on_vacancy_changed()
+        self.add_links_button.configure(text="Загрузка...", state="disabled")
+        self.add_to_queue_button.configure(state="disabled")
         self.status_label.configure(
-            text=f"Добавлено в очередь. Всего в очереди: {len(self.queue_items)}.",
+            text=f"Загружаю {len(ids)} вакансий с hh.ru...",
             text_color="#7dd3fc",
         )
+
+        worker = threading.Thread(target=self._fetch_links_thread, args=(ids,), daemon=True)
+        worker.start()
+
+    def _fetch_links_thread(self, ids):
+        added = 0
+        failed = []
+        for vacancy_id in ids:
+            try:
+                vacancy_text = fetch_hh_vacancy_text(vacancy_id)
+                self.after(0, lambda t=vacancy_text: self._add_vacancy_text_to_queue(t))
+                added += 1
+            except Exception as error:
+                failed.append((vacancy_id, str(error)))
+        self.after(0, lambda: self._finish_links_fetch(added, failed))
+
+    def _finish_links_fetch(self, added, failed):
+        self.add_links_button.configure(text="Добавить по ссылкам", state="normal")
+        self.add_to_queue_button.configure(state="normal")
+        if failed:
+            failed_ids = ", ".join(vacancy_id for vacancy_id, _ in failed)
+            self.status_label.configure(
+                text=(
+                    f"Добавлено {added} вакансий в очередь. Не удалось загрузить "
+                    f"({len(failed)}): {failed_ids}."
+                ),
+                text_color="#f7c948" if added else "#fca5a5",
+            )
+        else:
+            self.status_label.configure(
+                text=f"Добавлено {added} вакансий в очередь по ссылкам.",
+                text_color="#86efac",
+            )
 
     def _render_queue_item(self, item):
         self.queue_empty_label.pack_forget()
