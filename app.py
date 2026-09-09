@@ -4,6 +4,7 @@ import html
 import json
 import re
 import threading
+import time
 import tkinter.messagebox as messagebox
 
 import customtkinter as ctk
@@ -74,6 +75,9 @@ HH_API_URL = "https://api.hh.ru/vacancies"
 # отклоняться. Без реальных персональных контактных данных, только для
 # идентификации инструмента.
 HH_USER_AGENT = "CoverLetterForge/1.0 (+https://github.com/nik1t00s/CoverLetterForge)"
+# Пауза между запросами к hh.ru при массовой загрузке по ссылкам - не бить
+# по API слишком часто подряд.
+HH_REQUEST_DELAY_SECONDS = 5
 
 
 def _strip_html(text):
@@ -134,10 +138,18 @@ def format_hh_vacancy(data):
 def fetch_hh_vacancy_text(vacancy_id):
     response = requests.get(
         f"{HH_API_URL}/{vacancy_id}",
-        headers={"User-Agent": HH_USER_AGENT},
+        headers={
+            "User-Agent": HH_USER_AGENT,
+            "Accept": "application/json",
+            "Accept-Language": "ru,en;q=0.9",
+        },
         timeout=15,
     )
-    response.raise_for_status()
+    try:
+        response.raise_for_status()
+    except requests.exceptions.HTTPError as error:
+        body = (response.text or "").strip().replace("\n", " ")[:200]
+        raise RuntimeError(f"{error} - ответ сервера: {body}" if body else str(error)) from error
     return format_hh_vacancy(response.json())
 
 
@@ -1100,27 +1112,40 @@ INTERVIEW.TXT:
     def _fetch_links_thread(self, ids):
         added = 0
         failed = []
-        for vacancy_id in ids:
+        total = len(ids)
+        for index, vacancy_id in enumerate(ids, start=1):
+            self.after(
+                0,
+                lambda i=index, v=vacancy_id: self.status_label.configure(
+                    text=f"Загружаю вакансию {i} из {total} (id {v})...",
+                    text_color="#7dd3fc",
+                ),
+            )
             try:
                 vacancy_text = fetch_hh_vacancy_text(vacancy_id)
                 self.after(0, lambda t=vacancy_text: self._add_vacancy_text_to_queue(t))
                 added += 1
             except Exception as error:
                 failed.append((vacancy_id, str(error)))
+            if index < total:
+                time.sleep(HH_REQUEST_DELAY_SECONDS)
         self.after(0, lambda: self._finish_links_fetch(added, failed))
 
     def _finish_links_fetch(self, added, failed):
         self.add_links_button.configure(text="Добавить по ссылкам", state="normal")
         self.add_to_queue_button.configure(state="normal")
         if failed:
-            failed_ids = ", ".join(vacancy_id for vacancy_id, _ in failed)
+            details = "; ".join(f"{vacancy_id}: {error}" for vacancy_id, error in failed)
             self.status_label.configure(
-                text=(
-                    f"Добавлено {added} вакансий в очередь. Не удалось загрузить "
-                    f"({len(failed)}): {failed_ids}."
-                ),
+                text=f"Добавлено {added} вакансий в очередь. Ошибки — {details}",
                 text_color="#f7c948" if added else "#fca5a5",
             )
+            if not added:
+                messagebox.showerror(
+                    "Не удалось загрузить вакансии",
+                    "Ни одна вакансия не загрузилась. Причины по каждой:\n\n"
+                    + "\n".join(f"{vacancy_id}: {error}" for vacancy_id, error in failed),
+                )
         else:
             self.status_label.configure(
                 text=f"Добавлено {added} вакансий в очередь по ссылкам.",
