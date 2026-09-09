@@ -174,6 +174,12 @@ def fetch_hh_vacancy_via_browser(driver, vacancy_id):
         return text
     finally:
         driver.close()
+        # После close() у драйвера остаётся невалидная ссылка на закрытое окно -
+        # следующий switch_to.new_window() упадёт с "target window already
+        # closed", если явно не переключиться на ещё живое окно.
+        remaining_handles = driver.window_handles
+        if remaining_handles:
+            driver.switch_to.window(remaining_handles[0])
 
 
 def pick_by_hints(models, hints):
