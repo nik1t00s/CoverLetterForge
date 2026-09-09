@@ -75,6 +75,12 @@ def fetch_available_models():
 # чтобы Chrome был заранее запущен с флагом --remote-debugging-port=9222.
 CHROME_DEBUG_PORT = 9222
 CHROME_DEBUG_ADDRESS = f"127.0.0.1:{CHROME_DEBUG_PORT}"
+# Отдельный, выделенный профиль Chrome - НЕ обычный профиль пользователя.
+# Начиная с недавних версий Chrome игнорирует --remote-debugging-port на
+# обычном профиле (защита от угона сессии через отладочный протокол), поэтому
+# нужен отдельный --user-data-dir. Плюс так не нужно закрывать/трогать
+# основной браузер пользователя вообще - это отдельный, независимый Chrome.
+CHROME_DEBUG_PROFILE_DIR = Path(os.environ.get("LOCALAPPDATA", str(BASE_DIR))) / "CoverLetterForge" / "ChromeDebugProfile"
 HH_PAGE_LOAD_WAIT_SECONDS = 3
 # Пауза между вакансиями при массовой загрузке по ссылкам - не открывать
 # вкладки слишком часто подряд, чтобы не выглядеть подозрительно для hh.ru.
@@ -136,19 +142,6 @@ def _is_chrome_debug_port_open():
     try:
         response = requests.get(f"http://{CHROME_DEBUG_ADDRESS}/json/version", timeout=2)
         return response.status_code == 200
-    except Exception:
-        return False
-
-
-def _is_chrome_running():
-    try:
-        result = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq chrome.exe"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        return "chrome.exe" in result.stdout.lower()
     except Exception:
         return False
 
@@ -1127,31 +1120,25 @@ INTERVIEW.TXT:
             messagebox.showerror(
                 "Chrome не найден",
                 "Не нашёл chrome.exe в стандартных папках установки. Запустите Chrome вручную "
-                f"с флагом --remote-debugging-port={CHROME_DEBUG_PORT}.",
+                f"с отдельным профилем и флагом --remote-debugging-port={CHROME_DEBUG_PORT}.",
             )
             return
 
-        if _is_chrome_running():
-            confirmed = messagebox.askyesno(
-                "Закрыть Chrome?",
-                "Chrome сейчас запущен без режима отладки - для загрузки вакансий по ссылкам его "
-                "нужно закрыть и запустить заново с этим флагом.\n\n"
-                "Закрыть все окна Chrome и перезапустить? Несохранённые данные в открытых "
-                "вкладках могут потеряться.",
-            )
-            if not confirmed:
-                return
-            subprocess.run(["taskkill", "/IM", "chrome.exe", "/F"], capture_output=True)
-            time.sleep(2)
-
+        CHROME_DEBUG_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
         try:
-            subprocess.Popen([str(chrome_path), f"--remote-debugging-port={CHROME_DEBUG_PORT}"])
+            subprocess.Popen([
+                str(chrome_path),
+                f"--remote-debugging-port={CHROME_DEBUG_PORT}",
+                f"--user-data-dir={CHROME_DEBUG_PROFILE_DIR}",
+                "--no-first-run",
+                "--no-default-browser-check",
+            ])
         except Exception as error:
             messagebox.showerror("Не удалось запустить Chrome", str(error))
             return
 
         self.status_label.configure(
-            text="Запускаю Chrome в режиме отладки...",
+            text="Запускаю отдельный Chrome в режиме отладки (окно не связано с вашим обычным браузером)...",
             text_color="#7dd3fc",
         )
         threading.Thread(target=self._verify_chrome_debug_launch, daemon=True).start()
