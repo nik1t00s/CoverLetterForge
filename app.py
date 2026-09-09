@@ -92,10 +92,6 @@ HH_VACANCY_URL_RE = re.compile(r"hh\.\w+/vacancy/(\d+)")
 
 HH_EXTRACT_JS = """
 (() => {
-  const pick = (selector) => {
-    const el = document.querySelector(selector);
-    return el ? el.innerText.trim() : null;
-  };
   const bodyText = document.body.innerText || "";
   if (document.title.includes("Доступ ограничен") || bodyText.includes("подозрительн")) {
     return {blocked: true};
@@ -104,24 +100,14 @@ HH_EXTRACT_JS = """
     return {notFound: true};
   }
 
-  const title = pick('[data-qa="vacancy-title"]');
-  const description = pick('[data-qa="vacancy-description"]');
-  const salary = pick('[data-qa*="vacancy-salary"]');
-  const company = pick('[data-qa="vacancy-company-name"]');
-  const skills = Array.from(document.querySelectorAll('[data-qa="skills-element"]')).map(e => e.innerText.trim());
-
-  if (title && description) {
-    let text = title + "\\n";
-    if (salary) text += salary + "\\n";
-    if (company) text += "Компания: " + company + "\\n";
-    text += "\\n" + description;
-    if (skills.length) text += "\\n\\nКлючевые навыки: " + skills.join(", ");
-    return {text: text.trim()};
-  }
-  // Разметка hh.ru могла измениться с момента написания селекторов выше -
-  // берём всю видимую страницу как запасной вариант, лучше многословно,
-  // чем ничего.
-  return {text: bodyText.trim(), fallback: true};
+  // Точные data-qa атрибуты под конкретные поля (зарплата, опыт, занятость,
+  // график и т.п.) слишком легко угадать неверно и пропустить часть данных.
+  // Вместо этого берём <main> целиком - стандартный HTML5-элемент под
+  // основной контент страницы, естественно исключает шапку/футер сайта, но
+  // включает заголовок, все метаданные вакансии, описание и навыки.
+  const main = document.querySelector("main");
+  const text = (main ? main.innerText : bodyText).trim();
+  return {text: text || bodyText.trim()};
 })()
 """
 
