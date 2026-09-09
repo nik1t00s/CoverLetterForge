@@ -1,7 +1,9 @@
 from datetime import datetime
 from pathlib import Path
 import json
+import os
 import re
+import subprocess
 import threading
 import time
 import tkinter.messagebox as messagebox
@@ -71,7 +73,8 @@ def fetch_available_models():
 # debugging port и просто открываем вакансию как обычный браузер - так же,
 # как это уже сделано для Авито в других скриптах пользователя. Требует,
 # чтобы Chrome был заранее запущен с флагом --remote-debugging-port=9222.
-CHROME_DEBUG_ADDRESS = "127.0.0.1:9222"
+CHROME_DEBUG_PORT = 9222
+CHROME_DEBUG_ADDRESS = f"127.0.0.1:{CHROME_DEBUG_PORT}"
 HH_PAGE_LOAD_WAIT_SECONDS = 3
 # Пауза между вакансиями при массовой загрузке по ссылкам - не открывать
 # вкладки слишком часто подряд, чтобы не выглядеть подозрительно для hh.ru.
@@ -115,6 +118,39 @@ HH_EXTRACT_JS = """
   return {text: bodyText.trim(), fallback: true};
 })()
 """
+
+
+def _find_chrome_executable():
+    candidates = [
+        Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Google/Chrome/Application/chrome.exe",
+        Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Google/Chrome/Application/chrome.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Google/Chrome/Application/chrome.exe",
+    ]
+    for path in candidates:
+        if path.exists():
+            return path
+    return None
+
+
+def _is_chrome_debug_port_open():
+    try:
+        response = requests.get(f"http://{CHROME_DEBUG_ADDRESS}/json/version", timeout=2)
+        return response.status_code == 200
+    except Exception:
+        return False
+
+
+def _is_chrome_running():
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq chrome.exe"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return "chrome.exe" in result.stdout.lower()
+    except Exception:
+        return False
 
 
 def _connect_chrome_driver():
@@ -606,6 +642,17 @@ class CoverLetterApp(ctk.CTk):
         )
         self.add_links_button.grid(row=0, column=3, padx=(12, 0), sticky="w")
 
+        self.launch_chrome_button = ctk.CTkButton(
+            actions,
+            text="Запустить Chrome для ссылок",
+            height=42,
+            fg_color="#374151",
+            hover_color="#4b5563",
+            font=ctk.CTkFont(size=15),
+            command=self.launch_chrome_for_links,
+        )
+        self.launch_chrome_button.grid(row=0, column=4, padx=(12, 0), sticky="w")
+
         self.reload_button = ctk.CTkButton(
             actions,
             text="Обновить resume/interview",
@@ -615,7 +662,7 @@ class CoverLetterApp(ctk.CTk):
             font=ctk.CTkFont(size=15),
             command=lambda: self.load_context_files(show_popup=True),
         )
-        self.reload_button.grid(row=0, column=4, padx=(12, 0), sticky="w")
+        self.reload_button.grid(row=0, column=5, padx=(12, 0), sticky="w")
 
         queue_frame = ctk.CTkFrame(self, corner_radius=8)
         queue_frame.grid(row=5, column=0, padx=24, pady=(0, 16), sticky="nsew")
@@ -1066,6 +1113,68 @@ INTERVIEW.TXT:
         self.queue_items.append(item)
         self._render_queue_item(item)
         self._save_queue()
+
+    def launch_chrome_for_links(self):
+        if _is_chrome_debug_port_open():
+            messagebox.showinfo(
+                "Chrome готов",
+                "Chrome уже запущен в режиме отладки - можно сразу нажимать «Добавить по ссылкам».",
+            )
+            return
+
+        chrome_path = _find_chrome_executable()
+        if not chrome_path:
+            messagebox.showerror(
+                "Chrome не найден",
+                "Не нашёл chrome.exe в стандартных папках установки. Запустите Chrome вручную "
+                f"с флагом --remote-debugging-port={CHROME_DEBUG_PORT}.",
+            )
+            return
+
+        if _is_chrome_running():
+            confirmed = messagebox.askyesno(
+                "Закрыть Chrome?",
+                "Chrome сейчас запущен без режима отладки - для загрузки вакансий по ссылкам его "
+                "нужно закрыть и запустить заново с этим флагом.\n\n"
+                "Закрыть все окна Chrome и перезапустить? Несохранённые данные в открытых "
+                "вкладках могут потеряться.",
+            )
+            if not confirmed:
+                return
+            subprocess.run(["taskkill", "/IM", "chrome.exe", "/F"], capture_output=True)
+            time.sleep(2)
+
+        try:
+            subprocess.Popen([str(chrome_path), f"--remote-debugging-port={CHROME_DEBUG_PORT}"])
+        except Exception as error:
+            messagebox.showerror("Не удалось запустить Chrome", str(error))
+            return
+
+        self.status_label.configure(
+            text="Запускаю Chrome в режиме отладки...",
+            text_color="#7dd3fc",
+        )
+        threading.Thread(target=self._verify_chrome_debug_launch, daemon=True).start()
+
+    def _verify_chrome_debug_launch(self):
+        for _ in range(10):
+            time.sleep(1)
+            if _is_chrome_debug_port_open():
+                self.after(
+                    0,
+                    lambda: self.status_label.configure(
+                        text="Chrome запущен в режиме отладки. Можно нажимать «Добавить по ссылкам».",
+                        text_color="#86efac",
+                    ),
+                )
+                return
+        self.after(
+            0,
+            lambda: self.status_label.configure(
+                text="Chrome запустился, но порт отладки не отвечает. Попробуйте ещё раз или запустите вручную.",
+                text_color="#f7c948",
+            ),
+        )
 
     def add_links_to_queue(self):
         text = self.vacancy_box.get("1.0", "end").strip()
