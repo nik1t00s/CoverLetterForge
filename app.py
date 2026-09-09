@@ -1,6 +1,5 @@
 from datetime import datetime
 from pathlib import Path
-import html
 import json
 import re
 import threading
@@ -66,91 +65,86 @@ def fetch_available_models():
         return []
 
 
-# hh.ru отдаёт полный текст вакансии по её ID через публичный API без
-# авторизации. Ссылка на страницу вакансии выглядит как hh.ru/vacancy/12345678
-# (в т.ч. на региональных поддоменах вроде spb.hh.ru) - извлекаем ID оттуда.
+# Прямые HTTP-запросы к api.hh.ru блокируются их защитой от ботов (DDoS-Guard,
+# 403 Forbidden) даже с обычного домашнего IP - проверено на практике. Поэтому
+# вместо HTTP подключаемся к уже открытому Chrome пользователя через remote
+# debugging port и просто открываем вакансию как обычный браузер - так же,
+# как это уже сделано для Авито в других скриптах пользователя. Требует,
+# чтобы Chrome был заранее запущен с флагом --remote-debugging-port=9222.
+CHROME_DEBUG_ADDRESS = "127.0.0.1:9222"
+HH_PAGE_LOAD_WAIT_SECONDS = 3
+# Пауза между вакансиями при массовой загрузке по ссылкам - не открывать
+# вкладки слишком часто подряд, чтобы не выглядеть подозрительно для hh.ru.
+HH_REQUEST_DELAY_SECONDS = 15
+
+# Ссылка на страницу вакансии выглядит как hh.ru/vacancy/12345678 (в т.ч. на
+# региональных поддоменах вроде spb.hh.ru) - извлекаем ID оттуда.
 HH_VACANCY_URL_RE = re.compile(r"hh\.\w+/vacancy/(\d+)")
-HH_API_URL = "https://api.hh.ru/vacancies"
-# hh.ru требует свой User-Agent для API-запросов - без него запросы могут
-# отклоняться. Без реальных персональных контактных данных, только для
-# идентификации инструмента.
-HH_USER_AGENT = "CoverLetterForge/1.0 (+https://github.com/nik1t00s/CoverLetterForge)"
-# Пауза между запросами к hh.ru при массовой загрузке по ссылкам - не бить
-# по API слишком часто подряд.
-HH_REQUEST_DELAY_SECONDS = 5
+
+HH_EXTRACT_JS = """
+(() => {
+  const pick = (selector) => {
+    const el = document.querySelector(selector);
+    return el ? el.innerText.trim() : null;
+  };
+  const bodyText = document.body.innerText || "";
+  if (document.title.includes("Доступ ограничен") || bodyText.includes("подозрительн")) {
+    return {blocked: true};
+  }
+  if (bodyText.includes("Вакансия не найдена") || bodyText.includes("в архиве") || bodyText.includes("снята с публикации")) {
+    return {notFound: true};
+  }
+
+  const title = pick('[data-qa="vacancy-title"]');
+  const description = pick('[data-qa="vacancy-description"]');
+  const salary = pick('[data-qa*="vacancy-salary"]');
+  const company = pick('[data-qa="vacancy-company-name"]');
+  const skills = Array.from(document.querySelectorAll('[data-qa="skills-element"]')).map(e => e.innerText.trim());
+
+  if (title && description) {
+    let text = title + "\\n";
+    if (salary) text += salary + "\\n";
+    if (company) text += "Компания: " + company + "\\n";
+    text += "\\n" + description;
+    if (skills.length) text += "\\n\\nКлючевые навыки: " + skills.join(", ");
+    return {text: text.trim()};
+  }
+  // Разметка hh.ru могла измениться с момента написания селекторов выше -
+  // берём всю видимую страницу как запасной вариант, лучше многословно,
+  // чем ничего.
+  return {text: bodyText.trim(), fallback: true};
+})()
+"""
 
 
-def _strip_html(text):
-    text = re.sub(r"<li[^>]*>", "- ", text)
-    text = re.sub(r"</(p|li|div|h[1-6])>", "\n", text)
-    text = re.sub(r"<br\s*/?>", "\n", text)
-    text = re.sub(r"<[^>]+>", "", text)
-    text = html.unescape(text)
-    text = re.sub(r"[ \t]+\n", "\n", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
+def _connect_chrome_driver():
+    from selenium import webdriver
+    from selenium.webdriver.chrome.options import Options
+
+    options = Options()
+    options.debugger_address = CHROME_DEBUG_ADDRESS
+    return webdriver.Chrome(options=options)
 
 
-def format_hh_vacancy(data):
-    lines = [data.get("name") or "Без названия"]
-
-    salary = data.get("salary")
-    if salary:
-        parts = []
-        if salary.get("from"):
-            parts.append(f"от {salary['from']}")
-        if salary.get("to"):
-            parts.append(f"до {salary['to']}")
-        currency = salary.get("currency") or ""
-        gross_note = "до вычета налога" if salary.get("gross") else "на руки"
-        lines.append(" ".join(parts + [currency, gross_note]).strip())
-    else:
-        lines.append("Зарплата не указана")
-
-    experience = (data.get("experience") or {}).get("name")
-    if experience:
-        lines.append(f"Опыт работы: {experience}")
-
-    employment = (data.get("employment") or {}).get("name")
-    schedule = (data.get("schedule") or {}).get("name")
-    if employment or schedule:
-        lines.append(", ".join(part for part in (employment, schedule) if part))
-
-    employer = (data.get("employer") or {}).get("name")
-    if employer:
-        lines.append(f"Компания: {employer}")
-
-    area = (data.get("area") or {}).get("name")
-    if area:
-        lines.append(f"Город: {area}")
-
-    lines.append("")
-    lines.append(_strip_html(data.get("description") or ""))
-
-    key_skills = [s["name"] for s in data.get("key_skills", []) if s.get("name")]
-    if key_skills:
-        lines.append("")
-        lines.append("Ключевые навыки: " + ", ".join(key_skills))
-
-    return "\n".join(lines).strip()
-
-
-def fetch_hh_vacancy_text(vacancy_id):
-    response = requests.get(
-        f"{HH_API_URL}/{vacancy_id}",
-        headers={
-            "User-Agent": HH_USER_AGENT,
-            "Accept": "application/json",
-            "Accept-Language": "ru,en;q=0.9",
-        },
-        timeout=15,
-    )
+def fetch_hh_vacancy_via_browser(driver, vacancy_id):
+    driver.switch_to.new_window("tab")
     try:
-        response.raise_for_status()
-    except requests.exceptions.HTTPError as error:
-        body = (response.text or "").strip().replace("\n", " ")[:200]
-        raise RuntimeError(f"{error} - ответ сервера: {body}" if body else str(error)) from error
-    return format_hh_vacancy(response.json())
+        driver.get(f"https://hh.ru/vacancy/{vacancy_id}")
+        time.sleep(HH_PAGE_LOAD_WAIT_SECONDS)
+        result = driver.execute_script("return " + HH_EXTRACT_JS.strip())
+        if result.get("blocked"):
+            raise RuntimeError(
+                "hh.ru показал ограничение доступа - пройдите проверку вручную в открывшейся "
+                "вкладке Chrome и повторите."
+            )
+        if result.get("notFound"):
+            raise RuntimeError("вакансия недоступна (снята с публикации или не найдена)")
+        text = (result.get("text") or "").strip()
+        if not text:
+            raise RuntimeError("не удалось извлечь текст со страницы")
+        return text
+    finally:
+        driver.close()
 
 
 def pick_by_hints(models, hints):
@@ -1102,7 +1096,7 @@ INTERVIEW.TXT:
         self.add_links_button.configure(text="Загрузка...", state="disabled")
         self.add_to_queue_button.configure(state="disabled")
         self.status_label.configure(
-            text=f"Загружаю {len(ids)} вакансий с hh.ru...",
+            text=f"Подключаюсь к Chrome, чтобы загрузить {len(ids)} вакансий...",
             text_color="#7dd3fc",
         )
 
@@ -1110,6 +1104,22 @@ INTERVIEW.TXT:
         worker.start()
 
     def _fetch_links_thread(self, ids):
+        try:
+            driver = _connect_chrome_driver()
+        except Exception as error:
+            self.after(
+                0,
+                lambda: self._finish_links_fetch(
+                    0,
+                    [(
+                        "-",
+                        f"не удалось подключиться к Chrome ({error}). Убедитесь, что Chrome запущен "
+                        "с флагом --remote-debugging-port=9222.",
+                    )],
+                ),
+            )
+            return
+
         added = 0
         failed = []
         total = len(ids)
@@ -1122,13 +1132,16 @@ INTERVIEW.TXT:
                 ),
             )
             try:
-                vacancy_text = fetch_hh_vacancy_text(vacancy_id)
+                vacancy_text = fetch_hh_vacancy_via_browser(driver, vacancy_id)
                 self.after(0, lambda t=vacancy_text: self._add_vacancy_text_to_queue(t))
                 added += 1
             except Exception as error:
                 failed.append((vacancy_id, str(error)))
             if index < total:
                 time.sleep(HH_REQUEST_DELAY_SECONDS)
+        # driver.quit() намеренно не вызываем - он подключён к уже открытому
+        # Chrome пользователя через remote debugging, и quit() может закрыть
+        # весь браузер, а не только эту сессию.
         self.after(0, lambda: self._finish_links_fetch(added, failed))
 
     def _finish_links_fetch(self, added, failed):
