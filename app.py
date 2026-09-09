@@ -112,6 +112,30 @@ HH_EXTRACT_JS = """
 """
 
 
+# <main> на странице вакансии hh.ru затягивает не только саму вакансию, но и
+# соседние виджеты - форму быстрого отклика по телефону и, ближе к концу
+# страницы, блок FAQ/карту/список несвязанных вакансий из подборки. Вырезаем
+# их по устойчивым якорным фразам. hh.ru использует неразрывные пробелы
+# (\xa0) в тексте - нормализуем перед сравнением, иначе якоря не совпадут.
+_HH_QUICK_APPLY_BLOCK_RE = re.compile(
+    r"Напишите телефон, чтобы работодатель мог связаться с вами.*?"
+    r"Продолжая, вы принимаете соглашение и политику конфиденциальности\s*",
+    re.S,
+)
+_HH_TRAILING_NOISE_MARKERS = ["Задайте вопрос работодателю"]
+
+
+def _clean_hh_page_text(text):
+    text = text.replace("\xa0", " ")
+    text = _HH_QUICK_APPLY_BLOCK_RE.sub("", text)
+    for marker in _HH_TRAILING_NOISE_MARKERS:
+        index = text.find(marker)
+        if index != -1:
+            text = text[:index]
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
 def _find_chrome_executable():
     candidates = [
         Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Google/Chrome/Application/chrome.exe",
@@ -157,7 +181,7 @@ def fetch_hh_vacancy_via_browser(driver, vacancy_id):
         text = (result.get("text") or "").strip()
         if not text:
             raise RuntimeError("не удалось извлечь текст со страницы")
-        return text
+        return _clean_hh_page_text(text)
     finally:
         driver.close()
         # После close() у драйвера остаётся невалидная ссылка на закрытое окно -
