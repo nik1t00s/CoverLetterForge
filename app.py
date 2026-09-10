@@ -96,7 +96,7 @@ HH_EXTRACT_JS = """
   if (document.title.includes("Доступ ограничен") || bodyText.includes("подозрительн")) {
     return {blocked: true};
   }
-  if (bodyText.includes("Вакансия не найдена") || bodyText.includes("в архиве") || bodyText.includes("снята с публикации")) {
+  if (bodyText.includes("Вакансия не найдена") || bodyText.includes("в архиве") || bodyText.includes("снята с публикации") || bodyText.includes("Вам недоступна эта вакансия")) {
     return {notFound: true};
   }
 
@@ -177,7 +177,10 @@ def fetch_hh_vacancy_via_browser(driver, vacancy_id):
                 "вкладке Chrome и повторите."
             )
         if result.get("notFound"):
-            raise RuntimeError("вакансия недоступна (снята с публикации или не найдена)")
+            raise RuntimeError(
+                "вакансия недоступна (снята с публикации, не найдена, либо требует входа в аккаунт "
+                "для просмотра)"
+            )
         text = (result.get("text") or "").strip()
         if not text:
             raise RuntimeError("не удалось извлечь текст со страницы")
