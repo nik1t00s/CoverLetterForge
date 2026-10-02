@@ -12,7 +12,7 @@ import customtkinter as ctk
 import requests
 
 
-APP_TITLE = "Персональный ИИ-Ассистент: Генератор сопроводительных писем"
+APP_TITLE = "CoverLetterForge · письма, которые звучат как вы"
 LMSTUDIO_BASE_URL = "http://localhost:1234/v1"
 # Таймаут ПАУЗЫ между токенами в стриме (сек), а не общей длительности ответа:
 # пока модель генерирует хоть что-то, соединение живо сколько угодно долго.
@@ -50,8 +50,8 @@ NO_MODELS_PLACEHOLDER = "(модели не найдены — нажмите «
 
 QUEUE_STATUS_COLORS = {
     "ожидает": "#9ca3af",
-    "проверка": "#7dd3fc",
-    "генерация": "#7dd3fc",
+    "проверка": "#83d5cd",
+    "генерация": "#83d5cd",
     "готово": "#86efac",
     "низкое соответствие": "#f7c948",
     "ошибка": "#fca5a5",
@@ -514,19 +514,23 @@ class CoverLetterApp(ctk.CTk):
 
     def _build_ui(self):
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(3, weight=2)
-        self.grid_rowconfigure(6, weight=1)
-        self.grid_rowconfigure(7, weight=2)
+        self.grid_rowconfigure(0, weight=1)
+        self.content = ctk.CTkScrollableFrame(self, fg_color="#101722", corner_radius=0)
+        self.content.grid(row=0, column=0, sticky="nsew")
+        self.content.grid_columnconfigure(0, weight=1)
+        self.content.grid_rowconfigure(3, weight=2)
+        self.content.grid_rowconfigure(6, weight=1)
+        self.content.grid_rowconfigure(7, weight=2)
 
         header = ctk.CTkLabel(
-            self,
+            self.content,
             text=APP_TITLE,
             font=ctk.CTkFont(size=24, weight="bold"),
             wraplength=1000,
         )
         header.grid(row=0, column=0, padx=24, pady=(22, 12), sticky="ew")
 
-        models_frame = ctk.CTkFrame(self, fg_color="transparent")
+        models_frame = ctk.CTkFrame(self.content, fg_color="transparent")
         models_frame.grid(row=1, column=0, padx=24, pady=(0, 8), sticky="ew")
 
         ctk.CTkLabel(models_frame, text="Модель для письма:", font=ctk.CTkFont(size=13)).grid(
@@ -539,23 +543,23 @@ class CoverLetterApp(ctk.CTk):
         self.generation_model_menu.grid(row=0, column=1, padx=(0, 20), sticky="w")
 
         ctk.CTkLabel(models_frame, text="Модель для проверки:", font=ctk.CTkFont(size=13)).grid(
-            row=0, column=2, padx=(0, 8), sticky="w"
+            row=1, column=0, padx=(0, 8), sticky="w"
         )
         self.match_model_var = ctk.StringVar(value=NO_MODELS_PLACEHOLDER)
         self.match_model_menu = ctk.CTkOptionMenu(
             models_frame, variable=self.match_model_var, values=[NO_MODELS_PLACEHOLDER], width=260
         )
-        self.match_model_menu.grid(row=0, column=3, padx=(0, 20), sticky="w")
+        self.match_model_menu.grid(row=1, column=1, padx=(0, 20), sticky="w")
 
         self.refresh_models_button = ctk.CTkButton(
             models_frame,
             text="Обновить модели",
             width=140,
-            fg_color="#374151",
+            fg_color="#354a62",
             hover_color="#4b5563",
             command=self.refresh_model_list,
         )
-        self.refresh_models_button.grid(row=0, column=4, sticky="w")
+        self.refresh_models_button.grid(row=0, column=2, sticky="w")
 
         self.require_match_checkbox = ctk.CTkCheckBox(
             models_frame,
@@ -564,10 +568,10 @@ class CoverLetterApp(ctk.CTk):
             font=ctk.CTkFont(size=13),
             command=self._update_generate_button_state,
         )
-        self.require_match_checkbox.grid(row=1, column=0, columnspan=5, pady=(8, 0), sticky="w")
+        self.require_match_checkbox.grid(row=2, column=0, columnspan=5, pady=(8, 0), sticky="w")
 
         threshold_row = ctk.CTkFrame(models_frame, fg_color="transparent")
-        threshold_row.grid(row=2, column=0, columnspan=5, pady=(6, 0), sticky="w")
+        threshold_row.grid(row=3, column=0, columnspan=5, pady=(6, 0), sticky="w")
 
         ctk.CTkLabel(
             threshold_row,
@@ -580,7 +584,7 @@ class CoverLetterApp(ctk.CTk):
         self.min_match_percent_entry.grid(row=0, column=1)
 
         self.status_label = ctk.CTkLabel(
-            self,
+            self.content,
             text="",
             text_color="#f7c948",
             font=ctk.CTkFont(size=14),
@@ -588,14 +592,15 @@ class CoverLetterApp(ctk.CTk):
         )
         self.status_label.grid(row=2, column=0, padx=24, pady=(0, 8), sticky="ew")
 
-        input_frame = ctk.CTkFrame(self, corner_radius=8)
+        input_frame = ctk.CTkFrame(self.content, corner_radius=8)
         input_frame.grid(row=3, column=0, padx=24, pady=(0, 16), sticky="nsew")
         input_frame.grid_columnconfigure(0, weight=1)
         input_frame.grid_rowconfigure(1, weight=1)
 
         input_label = ctk.CTkLabel(
             input_frame,
-            text="Вставьте текст вакансии сюда (или несколько ссылок hh.ru — по одной на строку, кнопка «Добавить по ссылкам»):",
+            text="Текст вакансии или ссылки hh.ru — по одной на строку",
+            wraplength=850,
             font=ctk.CTkFont(size=16, weight="bold"),
             anchor="w",
         )
@@ -611,7 +616,7 @@ class CoverLetterApp(ctk.CTk):
         self.vacancy_box.grid(row=1, column=0, padx=16, pady=(0, 16), sticky="nsew")
         self.vacancy_box.bind("<KeyRelease>", self._on_vacancy_changed)
 
-        actions = ctk.CTkFrame(self, fg_color="transparent")
+        actions = ctk.CTkFrame(self.content, fg_color="transparent")
         actions.grid(row=4, column=0, padx=24, pady=(0, 16), sticky="ew")
         actions.grid_columnconfigure(0, weight=1)
 
@@ -657,31 +662,31 @@ class CoverLetterApp(ctk.CTk):
             font=ctk.CTkFont(size=15),
             command=self.add_links_to_queue,
         )
-        self.add_links_button.grid(row=0, column=3, padx=(12, 0), sticky="w")
+        self.add_links_button.grid(row=1, column=0, padx=(12, 0), sticky="w")
 
         self.launch_chrome_button = ctk.CTkButton(
             actions,
             text="Запустить Chrome для ссылок",
             height=42,
-            fg_color="#374151",
+            fg_color="#354a62",
             hover_color="#4b5563",
             font=ctk.CTkFont(size=15),
             command=self.launch_chrome_for_links,
         )
-        self.launch_chrome_button.grid(row=0, column=4, padx=(12, 0), sticky="w")
+        self.launch_chrome_button.grid(row=1, column=1, padx=(12, 0), sticky="w")
 
         self.reload_button = ctk.CTkButton(
             actions,
             text="Обновить resume/interview",
             height=42,
-            fg_color="#374151",
+            fg_color="#354a62",
             hover_color="#4b5563",
             font=ctk.CTkFont(size=15),
             command=lambda: self.load_context_files(show_popup=True),
         )
-        self.reload_button.grid(row=0, column=5, padx=(12, 0), sticky="w")
+        self.reload_button.grid(row=1, column=2, padx=(12, 0), sticky="w")
 
-        queue_frame = ctk.CTkFrame(self, corner_radius=8)
+        queue_frame = ctk.CTkFrame(self.content, corner_radius=8)
         queue_frame.grid(row=5, column=0, padx=24, pady=(0, 16), sticky="nsew")
         queue_frame.grid_columnconfigure(0, weight=1)
 
@@ -710,7 +715,7 @@ class CoverLetterApp(ctk.CTk):
             queue_header,
             text="Остановить",
             width=110,
-            fg_color="#374151",
+            fg_color="#354a62",
             hover_color="#4b5563",
             state="disabled",
             command=self.stop_queue,
@@ -729,7 +734,7 @@ class CoverLetterApp(ctk.CTk):
         )
         self.queue_empty_label.pack(fill="x", pady=4)
 
-        match_frame = ctk.CTkFrame(self, corner_radius=8)
+        match_frame = ctk.CTkFrame(self.content, corner_radius=8)
         match_frame.grid(row=6, column=0, padx=24, pady=(0, 16), sticky="nsew")
         match_frame.grid_columnconfigure(0, weight=1)
         match_frame.grid_rowconfigure(1, weight=1)
@@ -753,7 +758,7 @@ class CoverLetterApp(ctk.CTk):
         self.match_box.grid(row=1, column=0, padx=16, pady=(0, 16), sticky="nsew")
         self.match_box.configure(state="disabled")
 
-        result_frame = ctk.CTkFrame(self, corner_radius=8)
+        result_frame = ctk.CTkFrame(self.content, corner_radius=8)
         result_frame.grid(row=7, column=0, padx=24, pady=(0, 24), sticky="nsew")
         result_frame.grid_columnconfigure(0, weight=1)
         result_frame.grid_rowconfigure(1, weight=1)
@@ -794,7 +799,7 @@ class CoverLetterApp(ctk.CTk):
 
         self.status_label.configure(
             text="Контекст загружен: resume.txt и interview.txt готовы.",
-            text_color="#7dd3fc",
+            text_color="#83d5cd",
         )
         return True
 
@@ -864,12 +869,12 @@ class CoverLetterApp(ctk.CTk):
         match_model = self.match_model_var.get()
         self.status_label.configure(
             text=f"Модель {match_model} оценивает психотип-фит вакансии.",
-            text_color="#7dd3fc",
+            text_color="#83d5cd",
         )
         self._set_match_text("")
         self.match_title_label.configure(
             text="Оцениваю вакансию по психотипу и карьерному треку...",
-            text_color="#7dd3fc",
+            text_color="#83d5cd",
         )
 
         worker = threading.Thread(
@@ -925,7 +930,7 @@ INTERVIEW.TXT:
                 color = "#fca5a5"
             title = f"Соответствие вакансии профилю: {percent}%"
         else:
-            color = "#7dd3fc"
+            color = "#83d5cd"
             title = "Анализ психотип-фита готов (см. текст ниже)."
 
         self.match_title_label.configure(text=title, text_color=color)
@@ -1010,7 +1015,7 @@ INTERVIEW.TXT:
         self.reload_button.configure(state="disabled")
         self.status_label.configure(
             text=f"Модель {generation_model} готовит финальное сопроводительное письмо. Интерфейс можно не трогать, он не завис.",
-            text_color="#7dd3fc",
+            text_color="#83d5cd",
         )
         self._clear_results()
 
@@ -1035,7 +1040,7 @@ INTERVIEW.TXT:
                         0,
                         lambda: self.status_label.configure(
                             text=f"Модель {generation_model} пишет письмо... получено {total} симв.",
-                            text_color="#7dd3fc",
+                            text_color="#83d5cd",
                         ),
                     )
                 ),
@@ -1116,7 +1121,7 @@ INTERVIEW.TXT:
         self._on_vacancy_changed()
         self.status_label.configure(
             text=f"Добавлено в очередь. Всего в очереди: {len(self.queue_items)}.",
-            text_color="#7dd3fc",
+            text_color="#83d5cd",
         )
 
     def _add_vacancy_text_to_queue(self, vacancy_text):
@@ -1163,7 +1168,7 @@ INTERVIEW.TXT:
 
         self.status_label.configure(
             text="Запускаю отдельный Chrome в режиме отладки (окно не связано с вашим обычным браузером)...",
-            text_color="#7dd3fc",
+            text_color="#83d5cd",
         )
         threading.Thread(target=self._verify_chrome_debug_launch, daemon=True).start()
 
@@ -1217,7 +1222,7 @@ INTERVIEW.TXT:
         self.add_to_queue_button.configure(state="disabled")
         self.status_label.configure(
             text=f"Подключаюсь к Chrome, чтобы загрузить {len(ids)} вакансий...",
-            text_color="#7dd3fc",
+            text_color="#83d5cd",
         )
 
         worker = threading.Thread(target=self._fetch_links_thread, args=(ids,), daemon=True)
@@ -1229,11 +1234,11 @@ INTERVIEW.TXT:
         except Exception as error:
             self.after(
                 0,
-                lambda: self._finish_links_fetch(
+                lambda error_message=str(error): self._finish_links_fetch(
                     0,
                     [(
                         "-",
-                        f"не удалось подключиться к Chrome ({error}). Убедитесь, что Chrome запущен "
+                        f"не удалось подключиться к Chrome ({error_message}). Убедитесь, что Chrome запущен "
                         "с флагом --remote-debugging-port=9222.",
                     )],
                 ),
@@ -1248,7 +1253,7 @@ INTERVIEW.TXT:
                 0,
                 lambda i=index, v=vacancy_id: self.status_label.configure(
                     text=f"Загружаю вакансию {i} из {total} (id {v})...",
-                    text_color="#7dd3fc",
+                    text_color="#83d5cd",
                 ),
             )
             try:
@@ -1288,7 +1293,7 @@ INTERVIEW.TXT:
     def _render_queue_item(self, item):
         self.queue_empty_label.pack_forget()
 
-        row = ctk.CTkFrame(self.queue_list_frame, fg_color="#1f2937", corner_radius=6)
+        row = ctk.CTkFrame(self.queue_list_frame, fg_color="#1d2c3e", corner_radius=6)
         row.pack(fill="x", pady=3, padx=2)
         row.grid_columnconfigure(0, weight=1)
 
@@ -1349,7 +1354,7 @@ INTERVIEW.TXT:
             self._set_match_text(item["match_text"])
             self.match_title_label.configure(
                 text=f"Психотип-фит (из очереди): {preview}",
-                text_color="#7dd3fc",
+                text_color="#83d5cd",
             )
         if item["letter_text"] is not None:
             self._set_result_text(item["letter_text"])
@@ -1450,7 +1455,7 @@ INTERVIEW.TXT:
         self.reload_button.configure(state="disabled")
         self.status_label.configure(
             text=f"Обработка очереди: {len(pending)} вакансий в ожидании.",
-            text_color="#7dd3fc",
+            text_color="#83d5cd",
         )
 
         worker = threading.Thread(target=self._process_queue_thread, daemon=True)
