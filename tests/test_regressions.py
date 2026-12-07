@@ -1,13 +1,15 @@
-import app
+"""Регрессия прежней потери ошибки подключения в отложенном обработчике."""
+import asyncio
+from backend.service import Service
+from backend import browser
 
-def test_connection_error_callback_survives_exception_scope(monkeypatch):
-    callbacks=[]
-    results=[]
-    class Window:
-        def after(self, delay, callback): callbacks.append(callback)
-        def _finish_links_fetch(self,*args): results.append(args)
-    def fail(): raise RuntimeError("connection refused")
-    monkeypatch.setattr(app,"_connect_chrome_driver",fail)
-    app.CoverLetterApp._fetch_links_thread(Window(),["123"])
-    callbacks[0]()
-    assert "connection refused" in results[0][1][0][1]
+def test_connection_error_survives_async_operation(tmp_path,monkeypatch):
+    async def fail(client):raise RuntimeError('connection refused')
+    monkeypatch.setattr(browser,'ready',fail)
+    service=Service(tmp_path)
+    async def scenario():
+        await service.handle('links',dict(text='https://hh.ru/vacancy/123'))
+        await service.task
+        assert not service.busy
+        assert 'connection refused' in service.message
+    asyncio.run(scenario())
